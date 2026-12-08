@@ -1,0 +1,143 @@
+# SAATHI - Smart AI Assistant for Task Handling & Information (Gujarat Police)
+#
+# Start everything with:   npm run docker:start
+# All passwords and keys come from the .env file next to this one.
+
+name: saathi
+
+services:
+
+  # PostgreSQL 16 + pgvector. Creates the "saathi" database and user on first start.
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: saathi-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${AI_POSTGRES_USER:-saathi}
+      POSTGRES_PASSWORD: ${AI_POSTGRES_PASSWORD:?set AI_POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${AI_POSTGRES_DB:-saathi}
+    volumes:
+      - saathi_postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/10-pgvector.sql:/docker-entrypoint-initdb.d/10-pgvector.sql:ro
+    ports:
+      # Host port for tools like pgAdmin/DBeaver. Change SAATHI_DB_PORT in .env if Windows
+      # reports the port as unavailable (Hyper-V reserves some port ranges).
+      - "127.0.0.1:${SAATHI_DB_PORT:-15432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${AI_POSTGRES_USER:-saathi} -d ${AI_POSTGRES_DB:-saathi}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: saathi-redis
+    restart: unless-stopped
+    volumes:
+      - saathi_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # SAATHI AI service (answers, document search). Prebuilt image, loaded by
+  # scripts/start-docker.js. Only started when the image is available (profile "ai").
+  ai-app:
+    image: saathi-ai-app:latest
+    pull_policy: never
+    profiles: ["ai"]
+    container_name: saathi-ai-app
+    restart: unless-stopped
+    env_file:
+      - ./docker_air_gapped/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${AI_POSTGRES_USER:-saathi}:${AI_POSTGRES_PASSWORD}@postgres:5432/${AI_POSTGRES_DB:-saathi}
+      POSTGRES_URI: postgresql://${AI_POSTGRES_USER:-saathi}:${AI_POSTGRES_PASSWORD}@postgres:5432/${AI_POSTGRES_DB:-saathi}?connect_timeout=5
+      REDIS_URL: redis://redis:6379
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8011:8011"
+    volumes:
+      - ./docker_air_gapped/data:/app/data
+      - ./docker_air_gapped/logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8011/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # SAATHI API. On every start it applies the database migrations (creates all
+  # tables in "saathi") and creates the first admin user if there is none.
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: saathi-backend:latest
+    container_name: saathi-backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${AI_POSTGRES_USER:-saathi}:${AI_POSTGRES_PASSWORD}@postgres:5432/${AI_POSTGRES_DB:-saathi}
+      PORT: 5001
+      NODE_ENV: ${NODE_ENV:-development}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?set JWT_REFRESH_SECRET in .env}
+      USE_MOCK_AI: ${USE_MOCK_AI:-false}
+      # SAATHI AI server. SAATHI_AI_URL in .env (e.g. http://172.16.1.67:8004);
+      # empty = the local ai-app container.
+      PYTHON_AI_API_URL: ${SAATHI_AI_URL:-http://ai-app:8011}/api/v1/chat
+      PYTHON_AI_UPLOAD_URL: ${SAATHI_AI_URL:-http://ai-app:8011}/api/v1/chat/upload-bill
+      PYTHON_AI_TIMEOUT_MS: 300000
+      INGEST_API_URL: ${SAATHI_AI_URL:-http://ai-app:8011}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8090,http://127.0.0.1:8090,http://localhost:5174,http://127.0.0.1:5174}
+      SAATHI_API_KEY: ${SAATHI_API_KEY}
+      SAATHI_ADMIN_API_KEY: ${SAATHI_ADMIN_API_KEY}
+      AI_COLLECTION_NAME: ${AI_COLLECTION_NAME:-}
+      SAATHI_ADMIN_EMAIL: ${SAATHI_ADMIN_EMAIL:-admin@saathi.local}
+      SAATHI_ADMIN_PASSWORD: ${SAATHI_ADMIN_PASSWORD:?set SAATHI_ADMIN_PASSWORD in .env}
+    ports:
+      - "5001:5001"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:5001/health', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ai-app:
+        condition: service_started
+        required: false
+
+  # SAATHI admin portal (React, served by nginx)
+  admin:
+    build:
+      context: .
+      dockerfile: chatbot-admin/Dockerfile
+    image: saathi-admin:latest
+    container_name: saathi-admin
+    restart: unless-stopped
+    ports:
+      - "8090:80"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  saathi_postgres_data:
+  saathi_redis_data:

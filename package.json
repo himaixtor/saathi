@@ -1,0 +1,17 @@
+{
+  "name": "saathi-suite",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/start-all.js",
+    "docker:start": "node scripts/start-docker.js",
+    "status": "node scripts/status-all.js",
+    "kill": "node scripts/kill-all.js"
+  },
+  "devDependencies": {
+    "prisma": "^5.22.0"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.22.0"
+  }
+}

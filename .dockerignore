@@ -1,0 +1,11 @@
+node_modules
+npm-debug.log
+.git
+.gitignore
+.claude
+.runtime
+.env
+backend/node_modules
+chatbot/node_modules
+chatbot-admin/node_modules
+database/node_modules
